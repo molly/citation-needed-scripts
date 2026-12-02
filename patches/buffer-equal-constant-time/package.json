@@ -1,0 +1,7 @@
+{
+  "name": "buffer-equal-constant-time",
+  "version": "1.0.1",
+  "description": "Patched for Node.js 16+ (SlowBuffer removed)",
+  "main": "index.js",
+  "license": "BSD-3-Clause"
+}

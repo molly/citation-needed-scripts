@@ -3,7 +3,7 @@ import lexicalLink from "@lexical/link";
 import lexicalList from "@lexical/list";
 import lexicalRichText from "@lexical/rich-text";
 
-import { DEFAULT_NODES } from "@tryghost/kg-default-nodes";
+import { DEFAULT_NODES } from "./ghostNodes.js";
 
 const { ListItemNode, ListNode } = lexicalList;
 const { HeadingNode, QuoteNode } = lexicalRichText;

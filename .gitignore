@@ -131,3 +131,4 @@ dist
 
 secrets.js
 .vscode
+.DS_Store

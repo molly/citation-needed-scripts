@@ -2,9 +2,9 @@ import * as cheerio from "cheerio";
 import lexical from "lexical";
 import lexicalHtml from "@lexical/html";
 
-const { $createNodeSelection } = lexical;
+const { $createNodeSelection, $isElementNode } = lexical;
 const { $generateHtmlFromNodes } = lexicalHtml;
-import { LETTERS, NOTE_ID_REGEX } from "./constants.js";
+import { LETTERS, NOTE_ANCHOR_REGEX, NOTE_ID_REGEX } from "./constants.js";
 
 export function removeExtraneousHtml($) {
   // Remove extraneous styles
@@ -96,17 +96,19 @@ export function getNotesHtml(editor, el) {
   return notes;
 }
 
-export function getParagraphHtml(editor, paragraph, nextParagraph) {
-  const paragraphKey = paragraph.getKey();
-  const nextParagraphKey = nextParagraph.getKey();
-  const nodeSelection = $createNodeSelection(paragraphKey);
-
-  let paragraphKeyInt = parseInt(paragraphKey, 10);
-  const nextParagraphKeyInt = parseInt(nextParagraphKey, 10);
-  while (paragraphKeyInt < nextParagraphKeyInt - 1) {
-    paragraphKeyInt += 1;
-    nodeSelection.add(paragraphKeyInt.toString());
+function addDescendantsToSelection(node, nodeSelection) {
+  for (const child of node.getChildren()) {
+    nodeSelection.add(child.getKey());
+    if ($isElementNode(child)) {
+      addDescendantsToSelection(child, nodeSelection);
+    }
   }
+}
+
+export function getParagraphHtml(editor, paragraph) {
+  // Select only the paragraph's contents, not the paragraph element itself; it's wrapped in a <p> below.
+  const nodeSelection = $createNodeSelection();
+  addDescendantsToSelection(paragraph, nodeSelection);
   const html = $generateHtmlFromNodes(editor, nodeSelection);
 
   // Wrap in <p> and load with cheerio
@@ -118,33 +120,26 @@ export function getParagraphHtml(editor, paragraph, nextParagraph) {
   return $.html();
 }
 
-export function replaceTextAnchorsWithHtml(html, notes = null, footnoteMap, referenceMap) {
-  let newHtml = html.slice();
-  if (!notes) {
-    notes = [];
-    const notesMatch = newHtml.matchAll(/\[#(?<noteType>fn|ref)-(?<noteId>.*?)\]/g);
-    for (let match of notesMatch) {
-      notes.push(match.groups);
-    }
-  }
-  for (let note of notes) {
-    const map = note.noteType === "fn" ? footnoteMap : referenceMap;
-    const noteType = note.noteType === "fn" ? "footnote" : "reference";
+/*
+  Replace each anchor in the HTML with its final markup. Anchors must be replaced in the order they appear in the
+  post: the first anchor for a note gets the ID "{type}-anchor-{index}" (which the note's ↩ link points to), and
+  each later anchor for the same note gets "{type}-anchor-{index}-{n}" so IDs stay unique.
+*/
+export function replaceTextAnchorsWithHtml(html, footnoteMap, referenceMap) {
+  return html.replace(NOTE_ANCHOR_REGEX, (_, noteTypeShort, noteId) => {
+    const map = noteTypeShort === "fn" ? footnoteMap : referenceMap;
+    const noteType = noteTypeShort === "fn" ? "footnote" : "reference";
+    const note = map.get(noteId);
 
-    const noteIndexNumerical = map.get(note.noteId).index;
+    note.anchorCount = (note.anchorCount ?? 0) + 1;
+    const anchorId =
+      note.anchorCount === 1 ? `${noteType}-anchor-${note.index}` : `${noteType}-anchor-${note.index}-${note.anchorCount}`;
 
     // Get display note identifier (numerical for references, alphabetic for footnotes)
-    let noteIndexDisplay = noteIndexNumerical;
-    if (note.noteType === "fn") {
-      noteIndexDisplay = LETTERS[noteIndexNumerical - 1];
-    }
+    const noteIndexDisplay = noteTypeShort === "fn" ? LETTERS[note.index - 1] : note.index;
 
-    const noteHtml = `<sup id="${noteType}-anchor-${noteIndexNumerical}" class="${noteType}-anchor"><a href="#${noteType}-${noteIndexNumerical}">${noteIndexDisplay}</a></sup>`;
-    const toSwap = `[#${note.noteType}-${note.noteId}]`;
-
-    newHtml = newHtml.replaceAll(toSwap, noteHtml);
-  }
-  return newHtml;
+    return `<sup id="${anchorId}" class="${noteType}-anchor"><a href="#${noteType}-${note.index}">${noteIndexDisplay}</a></sup>`;
+  });
 }
 
 export function createNotesSection(noteMap, template, noteType) {

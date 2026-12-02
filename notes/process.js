@@ -1,14 +1,14 @@
 import lexical from "lexical";
-const { $getRoot, $getNodeByKey } = lexical;
+const { $getRoot, $getNodeByKey, $isDecoratorNode } = lexical;
 
-import { $createHtmlNode } from "@tryghost/kg-default-nodes";
+import { $createHtmlNode } from "./ghostNodes.js";
 
 import {
-  getNotesHtml,
   cleanNoteHtml,
+  createNotesSection,
+  getNotesHtml,
   getParagraphHtml,
   replaceTextAnchorsWithHtml,
-  createNotesSection,
 } from "./html.js";
 
 import footnotesSectionTemplate from "./templates/footnotesSection.js";
@@ -16,10 +16,20 @@ import referencesSectionTemplate from "./templates/referencesSection.js";
 
 import { NOTE_ANCHOR_REGEX } from "./constants.js";
 
+function replaceAnchorsInCard(card, footnoteMap, referenceMap) {
+  const dataset = card.getDataset();
+  for (const [property, value] of Object.entries(dataset)) {
+    if (typeof value === "string" && value.match(NOTE_ANCHOR_REGEX)) {
+      // Generated Ghost card nodes expose a setter for each property
+      card[property] = replaceTextAnchorsWithHtml(value, footnoteMap, referenceMap);
+    }
+  }
+}
+
 export async function processPost(editor) {
   const footnoteMap = new Map();
   const referenceMap = new Map();
-  const locationsMap = new Map();
+  const anchorLocations = new Set();
   let footnoteContentLocation;
   let referenceContentLocation;
 
@@ -39,30 +49,25 @@ export async function processPost(editor) {
     */
     let footnoteIndex = 1;
     let referenceIndex = 1;
+
     for (let i = 0; i < children.length; i++) {
       const child = children[i];
       const childText = child.getTextContent();
       const matches = childText.matchAll(NOTE_ANCHOR_REGEX);
+
       for (let match of matches) {
         const { noteType, noteId } = match.groups;
         const map = noteType === "fn" ? footnoteMap : referenceMap;
-        let ind;
         if (!map.has(noteId)) {
-          ind = noteType === "fn" ? footnoteIndex : referenceIndex;
-          map.set(noteId, { locations: [i], noteContent: null, index: ind });
+          const ind = noteType === "fn" ? footnoteIndex : referenceIndex;
+          map.set(noteId, { noteContent: null, index: ind });
           if (noteType === "fn") {
             footnoteIndex += 1;
           } else {
             referenceIndex += 1;
           }
-        } else {
-          map.get(noteId).locations.push(i);
         }
-        if (!locationsMap.has(i)) {
-          locationsMap.set(i, [{ noteType, noteId }]);
-        } else {
-          locationsMap.get(i).push({ noteType, noteId });
-        }
+        anchorLocations.add(i);
       }
 
       // Get the actual content of the notes, ensure anchors are 1:1 with note content
@@ -75,20 +80,18 @@ export async function processPost(editor) {
         }
 
         const notes = getNotesHtml(editor, child);
+
         for (let note of notes) {
           const cleanNote = cleanNoteHtml(note);
           // Stray <br>s etc. mean this can sometimes not be a valid footnote. Footnotes with content but no valid
           // ID will throw; empty footnotes will just return null.
           if (cleanNote) {
-            let { id, noteType, content } = cleanNote;
+            const { id, noteType, content } = cleanNote;
             const map = noteType === "fn" ? footnoteMap : referenceMap;
             if (!map.has(id)) {
               throw Error(`Found footnote with ID not referenced in article body: ${id}`);
             }
-            if (NOTE_ANCHOR_REGEX.test(content)) {
-              // There are notes within the note content, so go hydrate that
-              content = replaceTextAnchorsWithHtml(content, null, footnoteMap, referenceMap);
-            }
+            // Any anchors within the note content are replaced later, once the body anchors have been replaced
             map.get(id)["noteContent"] = content;
           }
         }
@@ -113,32 +116,48 @@ export async function processPost(editor) {
     const children = root.getChildren();
 
     // Substitute all text paragraphs with notes with HTML versions, swapping out the anchors with the final HTML versions
-    for (let ind of locationsMap.keys()) {
+    for (let ind of anchorLocations) {
       if (ind === footnoteContentLocation || ind === referenceContentLocation) {
         // We'll get these later, otherwise it messes things up when creating those sections.
         continue;
       }
-      const notes = locationsMap.get(ind);
-      const paragraphHtml = getParagraphHtml(editor, children[ind], children[ind + 1]);
-      const result = replaceTextAnchorsWithHtml(paragraphHtml, notes, footnoteMap, referenceMap);
+      if ($isDecoratorNode(children[ind])) {
+        // Ghost cards (HTML cards containing tables, CTAs, callouts, etc.) can't be round-tripped through
+        // $generateHtmlFromNodes -- e.g. the HTML card exports as a <textarea> whose content is lost. Instead,
+        // swap the anchors within the card's own properties, preserving the card itself.
+        replaceAnchorsInCard(children[ind], footnoteMap, referenceMap);
+        continue;
+      }
+
+      const paragraphHtml = getParagraphHtml(editor, children[ind]);
+      const result = replaceTextAnchorsWithHtml(paragraphHtml, footnoteMap, referenceMap);
 
       const node = $getNodeByKey(children[ind].getKey());
       const htmlNode = $createHtmlNode({ html: result });
       node.replace(htmlNode);
     }
 
-    // Create footnotes section
-    if (footnoteContentLocation) {
-      const footnoteHtml = createNotesSection(footnoteMap, footnotesSectionTemplate, "footnote");
-      const footnoteNode = $getNodeByKey(children[footnoteContentLocation].getKey());
-      footnoteNode.replace($createHtmlNode({ html: footnoteHtml }));
-    }
+    // Create the footnotes and references sections in the order they appear in the post, so that anchors within
+    // note content (e.g. a reference cited in a footnote) are numbered in document order.
+    const sections = [
+      { location: footnoteContentLocation, map: footnoteMap, template: footnotesSectionTemplate, noteType: "footnote" },
+      {
+        location: referenceContentLocation,
+        map: referenceMap,
+        template: referencesSectionTemplate,
+        noteType: "reference",
+      },
+    ]
+      .filter((section) => section.location !== undefined)
+      .sort((a, b) => a.location - b.location);
 
-    // Create references section
-    if (referenceContentLocation) {
-      const referenceHtml = createNotesSection(referenceMap, referencesSectionTemplate, "reference");
-      const referenceNode = $getNodeByKey(children[referenceContentLocation].getKey());
-      referenceNode.replace($createHtmlNode({ html: referenceHtml }));
+    for (const { location, map, template, noteType } of sections) {
+      for (const note of map.values()) {
+        note.noteContent = replaceTextAnchorsWithHtml(note.noteContent, footnoteMap, referenceMap);
+      }
+      const sectionHtml = createNotesSection(map, template, noteType);
+      const sectionNode = $getNodeByKey(children[location].getKey());
+      sectionNode.replace($createHtmlNode({ html: sectionHtml }));
     }
   });
 

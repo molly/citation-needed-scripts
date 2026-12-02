@@ -1,5 +1,5 @@
-import { GHOST_ADMIN_KEY } from "../secrets.js";
 import GhostAdminAPI from "@tryghost/admin-api";
+import { GHOST_ADMIN_KEY } from "../secrets.js";
 
 import { JSDOM } from "jsdom";
 
@@ -34,7 +34,7 @@ const post = posts[0];
 const postId = post.id;
 const lexicalState = post.lexical;
 
-if (!process.argv.length > 3 || process.argv[3] !== "--no-backup") {
+if (process.argv.length <= 3 || process.argv[3] !== "--no-backup") {
   api.posts.add(Object.assign({}, post, { title: `${post.title} backup`, slug: `${post.slug}-backup` }));
 }
 
